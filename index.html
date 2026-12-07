@@ -2677,21 +2677,36 @@ function gpSavePref(){
   if(gpRaw)gpRaw.doc('meta/gsync').set({...gpPref,updatedAt:new Date().toISOString()}).catch(()=>{});
 }
 /* 手帳のデータベースへの書き込みを包んで、この端末で変えた仕事・予定・生活を覚える */
+/* 元のオブジェクトには触らず、呼び出しを中継するだけの入れ物を作る（読み取り専用・凍結されたオブジェクトでも動く） */
+function gFwd(r,over){
+  const w={};
+  for(let p=r;p&&p!==Object.prototype;p=Object.getPrototypeOf(p)){
+    for(const k of Object.getOwnPropertyNames(p)){
+      if(k==='constructor'||k in w)continue;
+      let v;try{v=r[k]}catch(e){continue}
+      w[k]=typeof v==='function'?(...a)=>r[k](...a):v;
+    }
+  }
+  return Object.assign(w,over);
+}
 function gWrapDb(d){
   if(!d||d.__gw)return d;
-  gpRaw=d;gpLoadPref();
-  const touch=id=>{gpDirty.add(id);gpSoon()};
-  const bind=(t,k)=>{const v=t[k];return typeof v==='function'?v.bind(t):v};
-  return new Proxy(d,{get(t,k){
-    if(k==='__gw')return true;
-    if(k==='collection')return c=>{const r=t.collection(c);if(c!=='plans')return r;
-      return new Proxy(r,{get(rt,rk){if(rk==='add')return async(v,...a)=>{const x=await rt.add(v,...a);if(x&&x.id)touch(x.id);return x};return bind(rt,rk)}})};
-    if(k==='doc')return p=>{const r=t.doc(p), m=/^plans\/([^/]+)$/.exec(p);if(!m)return r;const id=m[1];
-      return new Proxy(r,{get(rt,rk){
-        if(rk==='delete')return async(...a)=>{const o=plans.find(x=>x.id===id), g=o&&gpId(o.gid);const x=await rt.delete(...a);gpDirty.delete(id);if(g){gpDel.push(g);gpSoon()}return x};
-        if(rk==='set'||rk==='update')return async(v,...a)=>{const x=await rt[rk](v,...a);if(v&&Object.keys(v).some(z=>!['gid','gsig','updatedAt'].includes(z)))touch(id);return x};
-        return bind(rt,rk)}})};
-    return bind(t,k)}});
+  try{
+    const touch=id=>{gpDirty.add(id);gpSoon()};
+    const w=gFwd(d,{
+      __gw:true,
+      collection:c=>{const r=d.collection(c);if(c!=='plans')return r;
+        return gFwd(r,{add:async(v,...a)=>{const x=await r.add(v,...a);if(x&&x.id)touch(x.id);return x}})},
+      doc:p=>{const r=d.doc(p), m=typeof p==='string'&&/^plans\/([^/]+)$/.exec(p);if(!m)return r;const id=m[1];
+        return gFwd(r,{
+          delete:async(...a)=>{const o=plans.find(x=>x.id===id), g=o&&gpId(o.gid);const x=await r.delete(...a);gpDirty.delete(id);if(g){gpDel.push(g);gpSoon()}return x},
+          set:async(v,...a)=>{const x=await r.set(v,...a);if(v&&Object.keys(v).some(z=>!['gid','gsig','updatedAt'].includes(z)))touch(id);return x},
+          update:async(v,...a)=>{const x=await r.update(v,...a);if(v&&Object.keys(v).some(z=>!['gid','gsig','updatedAt'].includes(z)))touch(id);return x}
+        })}
+    });
+    gpRaw=d;gpLoadPref();
+    return w;
+  }catch(e){return d}
 }
 function gpSoon(){clearTimeout(gpTimer);gpTimer=setTimeout(()=>{gpSync().then(gpDone)},700)}
 async function gpSync(){
@@ -3485,7 +3500,7 @@ render();
     state='ready';render();startJump();
   },err=>{clearTimeout(timer);state='err';stateMsg='データを読み込めませんでした（'+err.code+'）。ページを開き直してください。';render()});
   loadStamps();
-  db=gWrapDb(db);
+  {const raw=db;try{db=gWrapDb(db);db.collection('plans');db.doc('plans/_check')}catch(e){db=raw}}
   try{db.collection('plans').onSnapshot(snap=>{plans=snap.docs.map(d=>{const v={...d.data()};delete v.id;return {...v,id:d.id}});if(state==='ready'){renderCal();renderTodo();renderDash()}},()=>{})}catch(e){}
   loadSkin();watchArtPhotos();loadPackTpl();
   try{db.collection('artists').onSnapshot(snap=>{const m={};for(const d of snap.docs){const v=d.data();if(v&&v.name&&v.yomi)m[v.name]=v.yomi}yomiMap=m},()=>{})}catch(e){}
