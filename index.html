@@ -351,6 +351,8 @@ body.viewfirst #heroSec{margin-top:4px}
 .gsync .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .gclist button.gsend{font-size:13px;font-weight:700;border-radius:999px;padding:5px 12px;border:0;background:var(--accent);color:var(--accent-ink);white-space:nowrap}
 .gclist button.gsend:disabled{opacity:.6}
+.gpk{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:0 14px;border-radius:999px;background:var(--surface);font-size:14px;font-weight:700;cursor:pointer}
+.gpk input{width:18px;height:18px;margin:0;accent-color:var(--c-g)}
 .todo li.gg a{font-size:12px;color:var(--c-g);font-weight:700}
 
 /* ===== Skins ===== */
@@ -896,6 +898,17 @@ body.standalone [data-bg]{display:none!important}
     <div class="gsync" id="gSync" hidden>
       <div class="row"><button type="button" class="btn small" id="gSendAll">📤 まとめて送る</button><span class="memmeta" id="gSendInfo"></span></div>
       <p class="mstat" id="gMsg" hidden></p>
+    </div>
+    <div class="gsync" id="gpBox" hidden>
+      <b style="font-size:14px">カレンダーの仕事・予定・生活も送る</b>
+      <div class="row" role="group" aria-label="Googleカレンダーに送る種類">
+        <label class="gpk"><input type="checkbox" data-gpk="work">仕事</label>
+        <label class="gpk"><input type="checkbox" data-gpk="plan">予定</label>
+        <label class="gpk"><input type="checkbox" data-gpk="life">生活</label>
+      </div>
+      <p class="memmeta" style="margin:0">チェックした種類は、手帳のカレンダーで入れる・変える・消すと、Googleカレンダーにも自動で反映されます（スタンプ、コピー、移動も）。</p>
+      <div class="row"><button type="button" class="btn small" id="gpSendAll">📤 まだ送っていない分を送る</button><span class="memmeta" id="gpInfo"></span></div>
+      <p class="mstat" id="gpMsg" hidden></p>
     </div>
     <ul class="gclist" id="gcalList"></ul>
     <div class="formbtns"><div></div><div class="r"><button type="button" class="btn" id="gcalClose">閉じる</button></div></div>
@@ -2033,7 +2046,7 @@ function picking(){return stamping()||!!clip}
 const isX=p=>planIsX(p);
 /* 「1日1つ」の仕事か：スタンプの設定（名前が同じもの）を優先して判断 */
 function planIsX(p){if(p.kind!=='work')return false;const s=stamps.find(x=>x.k==='work'&&x.t===(p.title||''));return s?!!s.x:p.x!==false}
-function planBody(p,date){const {id,createdAt,updatedAt,...r}=p;return {...r,date}}
+function planBody(p,date){const {id,createdAt,updatedAt,gid,gsig,...r}=p;return {...r,date}}
 function startClip(mode,ids){
   if(!db){showBanner('この表示では保存できません。claude.ai にサインインして開いてください。');return}
   const items=ids.map(id=>plans.find(p=>p.id===id)).filter(Boolean);if(!items.length)return;
@@ -2099,7 +2112,7 @@ $('planForm').addEventListener('submit',async e=>{
   if(!/^\d{4}-\d{2}-\d{2}$/.test(data.date)){$('pErr').textContent='日付を入れてください。';$('pErr').hidden=false;return}
   $('pSave').disabled=true;
   try{
-    if(planId)await db.doc('plans/'+planId).set({...data,updatedAt:new Date().toISOString()});
+    if(planId)await db.doc('plans/'+planId).set({...data,...(oldP&&oldP.gid?{gid:oldP.gid,gsig:oldP.gsig||''}:{}),updatedAt:new Date().toISOString()});
     else await db.collection('plans').add({...data,createdAt:new Date().toISOString()});
     selDay=data.date;$('planDlg').close();
   }catch(err){$('pErr').textContent='保存できませんでした。もう一度お試しください。';$('pErr').hidden=false}
@@ -2423,7 +2436,7 @@ async function setSent(id,key,on){
   ev.gcal=g;renderGcal();
   try{await db.doc('events/'+id).update({gcal:g})}catch(err){showBanner('追加済みの印を保存できませんでした。')}
 }
-function openGcal(id){gcalFor=id||null;$('gcalTtl').textContent=id?'Googleカレンダーに追加：'+name(events.find(e=>e.id===id)||{}):'Googleカレンダーに追加';renderGcal();$('gcalDlg').showModal()}
+function openGcal(id){gcalFor=id||null;$('gcalTtl').textContent=id?'Googleカレンダーに追加：'+name(events.find(e=>e.id===id)||{}):'Googleカレンダーに追加';renderGcal();renderGp();$('gcalDlg').showModal()}
 $('gcalAll').onclick=()=>openGcal(null);
 $('gcalClose').onclick=()=>$('gcalDlg').close();
 $('gcalList').addEventListener('click',e=>{
@@ -2634,6 +2647,117 @@ async function gDelete(id,key){
   }catch(e){const c=e&&e.code;gMsg(c==='tool_error'?'消せませんでした。Googleカレンダーですでに消してあるときは「戻す」を押してください。':gErrMsg(c),true)}
   finally{gBusy=false;renderGcal();renderTodo();renderList();renderHero()}
 }
+/* ===== 仕事・予定・生活 → Googleカレンダー（この端末で入れた・変えた・消したものを自動で反映） ===== */
+let gpPref={work:false,plan:false,life:false}, gpRaw=null, gpTimer=null, gpRun=false, gpAgain=false, gpBulk=false;
+const gpDirty=new Set(), gpDel=[];
+try{const v=JSON.parse(localStorage.getItem('ltt-gplan')||'null');if(v)for(const k of KINDS)gpPref[k]=!!v[k]}catch(e){}
+function gpOn(k){return !!gpPref[KINDS.includes(k)?k:'plan']}
+function gpAny(){return KINDS.some(k=>gpPref[k])}
+function gpId(v){return typeof v==='string'&&/^[A-Za-z0-9_-]{4,200}$/.test(v)?v:''}
+function gpReq(p){
+  const sk=planSk(p);
+  const r={summary:planLabel(p),description:[KIND_LABEL[sk]+(p.with?'（'+p.with+'と）':''),p.memo||'',GMARK].filter(Boolean).join('\n')};
+  const s=p.start||'', e=p.end||'';
+  if(s||e){
+    let sd=p.date, st=s, ed=p.date, et=e;
+    if(!s)[sd,st]=addMin(p.date,e,-60);
+    if(!e)[ed,et]=addMin(p.date,s,60);else if(s&&e<=s)ed=nextDay(p.date);
+    r.startTime=sd+'T'+st+':00';r.endTime=ed+'T'+et+':00';r.allDay=false;
+  }else{r.allDay=true;r.startTime=p.date+'T00:00:00';r.endTime=nextDay(p.date)+'T00:00:00'}
+  r.notificationLevel='NONE';
+  return r;
+}
+function gpTodo(){const t=todayStr();return plans.filter(p=>gpOn(p.kind)&&p.date>=t&&!gpId(p.gid))}
+function gpLoadPref(){
+  if(!gpRaw)return;
+  (async()=>{try{const s=await gpRaw.doc('meta/gsync').get();const v=s.exists&&s.data();if(v&&typeof v==='object'){for(const k of KINDS)gpPref[k]=!!v[k];try{localStorage.setItem('ltt-gplan',JSON.stringify(gpPref))}catch(e){}renderGp()}}catch(e){}})();
+}
+function gpSavePref(){
+  try{localStorage.setItem('ltt-gplan',JSON.stringify(gpPref))}catch(e){}
+  if(gpRaw)gpRaw.doc('meta/gsync').set({...gpPref,updatedAt:new Date().toISOString()}).catch(()=>{});
+}
+/* 手帳のデータベースへの書き込みを包んで、この端末で変えた仕事・予定・生活を覚える */
+function gWrapDb(d){
+  if(!d||d.__gw)return d;
+  gpRaw=d;gpLoadPref();
+  const touch=id=>{gpDirty.add(id);gpSoon()};
+  const bind=(t,k)=>{const v=t[k];return typeof v==='function'?v.bind(t):v};
+  return new Proxy(d,{get(t,k){
+    if(k==='__gw')return true;
+    if(k==='collection')return c=>{const r=t.collection(c);if(c!=='plans')return r;
+      return new Proxy(r,{get(rt,rk){if(rk==='add')return async(v,...a)=>{const x=await rt.add(v,...a);if(x&&x.id)touch(x.id);return x};return bind(rt,rk)}})};
+    if(k==='doc')return p=>{const r=t.doc(p), m=/^plans\/([^/]+)$/.exec(p);if(!m)return r;const id=m[1];
+      return new Proxy(r,{get(rt,rk){
+        if(rk==='delete')return async(...a)=>{const o=plans.find(x=>x.id===id), g=o&&gpId(o.gid);const x=await rt.delete(...a);gpDirty.delete(id);if(g){gpDel.push(g);gpSoon()}return x};
+        if(rk==='set'||rk==='update')return async(v,...a)=>{const x=await rt[rk](v,...a);if(v&&Object.keys(v).some(z=>!['gid','gsig','updatedAt'].includes(z)))touch(id);return x};
+        return bind(rt,rk)}})};
+    return bind(t,k)}});
+}
+function gpSoon(){clearTimeout(gpTimer);gpTimer=setTimeout(()=>{gpSync().then(gpDone)},700)}
+async function gpSync(){
+  if(gpRun){gpAgain=true;return null}
+  if(!mcp||!gpRaw)return null;
+  gpRun=true;renderGp();
+  let ok=0,ng=0,code='';const t=todayStr();
+  try{
+    while(gpDel.length&&!G_DENY.includes(code)){
+      const g=gpDel.shift();
+      try{await mcp.callTool(GSRV,'delete_event',{eventId:g,notificationLevel:'NONE'});ok++}
+      catch(e){const c=e&&e.code||'upstream_error';if(c!=='tool_error'){code=c;ng++}}
+    }
+    for(const id of [...gpDirty]){
+      if(G_DENY.includes(code))break;
+      gpDirty.delete(id);
+      const p=plans.find(x=>x.id===id);if(!p||!gpOn(p.kind))continue;
+      const gid=gpId(p.gid);if(!gid&&p.date<t)continue;
+      const r=gpReq(p), sig=JSON.stringify(r);if(gid&&p.gsig===sig)continue;
+      try{
+        let nid=gid;
+        if(gid){
+          try{await mcp.callTool(GSRV,'update_event',{eventId:gid,...r})}
+          catch(e){if(e&&e.code==='tool_error'){const x=await mcp.callTool(GSRV,'create_event',r);nid=gIdOf(x&&x.payload)}else throw e}
+        }else{const x=await mcp.callTool(GSRV,'create_event',r);nid=gIdOf(x&&x.payload)}
+        p.gid=nid;p.gsig=sig;
+        try{await gpRaw.doc('plans/'+id).update({gid:nid||'',gsig:sig})}catch(x){}
+        ok++;
+      }catch(e){code=e&&e.code||'upstream_error';ng++}
+    }
+  }finally{gpRun=false;renderGp()}
+  if(gpAgain){gpAgain=false;gpSoon()}
+  return {ok,ng,code};
+}
+function gpDone(res){
+  if(!res||gpBulk)return;
+  if(res.ng)showBanner('仕事・予定・生活をGoogleカレンダーに反映できなかったものがあります。'+gErrMsg(res.code));
+  else if(res.ok){
+    if(!undoFn)toast(`Googleカレンダーにも反映しました（${res.ok}件）`);
+    else if(!$('toast').hidden&&!/Google/.test($('toastMsg').textContent))$('toastMsg').textContent+='（Googleにも反映）';
+  }
+}
+function gpMsg(t,err){const p=$('gpMsg');p.textContent=t||'';p.hidden=!t;p.classList.toggle('err',!!err)}
+function renderGp(){
+  const b=$('gpBox');if(!b)return;
+  b.hidden=!mcp||!!gcalFor;if(b.hidden)return;
+  for(const i of b.querySelectorAll('[data-gpk]'))i.checked=!!gpPref[i.dataset.gpk];
+  const n=gpAny()?gpTodo().length:0;
+  $('gpSendAll').disabled=gpRun||!n;
+  $('gpSendAll').textContent=gpRun?'📤 送信中…':`📤 まだ送っていない分を送る（${n}件）`;
+  $('gpInfo').textContent=!gpAny()?'送りたい種類にチェックを入れてください':n?'今日より先のものを送ります':'送るものはありません';
+}
+$('gpBox').addEventListener('change',e=>{const i=e.target.closest('[data-gpk]');if(!i)return;gpPref[i.dataset.gpk]=i.checked;gpSavePref();gpMsg('');renderGp()});
+$('gpSendAll').onclick=async()=>{
+  const list=gpTodo();if(!list.length||!mcp)return;
+  for(const p of list)gpDirty.add(p.id);
+  gpBulk=true;gpMsg('');clearTimeout(gpTimer);
+  try{
+    for(let i=0;gpRun&&i<400;i++)await new Promise(r=>setTimeout(r,300));
+    const res=await gpSync();
+    if(!res)gpMsg('Googleカレンダーにつながっていません。',true);
+    else if(res.ng)gpMsg(`${res.ok?res.ok+'件を送りました。':''}${gErrMsg(res.code)}`,true);
+    else gpMsg(`${res.ok}件をGoogleカレンダーに送りました ✓`);
+  }finally{gpBulk=false;renderGp()}
+};
+
 (async()=>{
   try{mcp=window.claude&&window.claude.use?await window.claude.use('mcp'):null}catch(e){mcp=null}
   renderGbar();
@@ -3361,6 +3485,7 @@ render();
     state='ready';render();startJump();
   },err=>{clearTimeout(timer);state='err';stateMsg='データを読み込めませんでした（'+err.code+'）。ページを開き直してください。';render()});
   loadStamps();
+  db=gWrapDb(db);
   try{db.collection('plans').onSnapshot(snap=>{plans=snap.docs.map(d=>{const v={...d.data()};delete v.id;return {...v,id:d.id}});if(state==='ready'){renderCal();renderTodo();renderDash()}},()=>{})}catch(e){}
   loadSkin();watchArtPhotos();loadPackTpl();
   try{db.collection('artists').onSnapshot(snap=>{const m={};for(const d of snap.docs){const v=d.data();if(v&&v.name&&v.yomi)m[v.name]=v.yomi}yomiMap=m},()=>{})}catch(e){}
