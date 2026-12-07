@@ -2427,7 +2427,7 @@ function renderGcal(){
   $('gcalHelp').textContent=direct?'「送る」を押すと、Googleカレンダーに直接入ります（通知はGoogleカレンダーのいつもの設定になります）。手帳で日時を変えたときは「変更を送る」で書き換えられます。':'「追加」を押すとGoogleカレンダーが開くので、そこで「保存」を押してください。通知の時間もGoogleカレンダー側で決められます。追加したものには ✓ が付きます。';
   $('gSendAll').disabled=gBusy||!todo.length;
   $('gSendAll').textContent=gBusy?'📤 送信中…':`📤 まとめて送る（${todo.length}件）`;
-  $('gSendInfo').textContent=todo.length?'':'送るものはありません';
+  $('gSendInfo').textContent=todo.length?'':rows.length?'チケットの予定はすべて送ってあります ✓':'チケットの予定で送るものはありません';
   $('gcalList').innerHTML=rows.length?`<li class="gh">まだ追加していない（${todo.length}）</li>${todo.map(row).join('')||'<li class="memmeta">すべて追加済みです 🎉</li>'}${done.length?`<li class="gh">追加済み（${done.length}）</li>${done.map(row).join('')}`:''}`:'<li class="memmeta">これからの予定や締切はありません。</li>';
 }
 async function setSent(id,key,on){
@@ -2794,7 +2794,7 @@ function renderGp(){
   const n=gpAny()?gpTodo().length:0;
   $('gpSendAll').disabled=gpRun||!n;
   $('gpSendAll').textContent=gpRun?'📤 送信中…':`📤 まだ送っていない分を送る（${n}件）`;
-  $('gpInfo').textContent=!gpAny()?'送りたい種類にチェックを入れてください':n?'今日より先のものを送ります':'送るものはありません';
+  $('gpInfo').textContent=!gpAny()?'送りたい種類にチェックを入れてください':n?'今日より先のものを送ります':gpRun?'':'すべてGoogleカレンダーに入っています ✓（入れたときに自動で送られています）';
 }
 $('gpBox').addEventListener('change',e=>{const i=e.target.closest('[data-gpk]');if(!i)return;gpPref[i.dataset.gpk]=i.checked;gpSavePref();gpMsg('');renderGp()});
 $('gpSendAll').onclick=async()=>{
