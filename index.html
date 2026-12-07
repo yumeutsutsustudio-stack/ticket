@@ -1584,7 +1584,8 @@ document.addEventListener('click',e=>{
 document.addEventListener('change',async e=>{
   const s=e.target.closest('[data-status]');if(!s||!db)return;
   s.dataset.s=s.value;
-  try{await db.doc('events/'+s.dataset.status).update({status:s.value})}catch(err){showBanner('状態を保存できませんでした。もう一度お試しください。')}
+  const o=events.find(x=>x.id===s.dataset.status);
+  try{await db.doc('events/'+s.dataset.status).update({status:s.value});if(o)gAuto({...o},{...o,status:s.value})}catch(err){showBanner('状態を保存できませんでした。もう一度お試しください。')}
 });
 function showBanner(msg){const b=$('banner');b.textContent=msg;b.hidden=false}
 
@@ -1722,7 +1723,7 @@ $('form').addEventListener('submit',async e=>{
   if(data.liveEnd===data.live)data.liveEnd='';
   $('saveBtn').disabled=true;
   try{
-    if(editingId){const old=events.find(x=>x.id===editingId)||{};const body={...old,...data,updatedAt:new Date().toISOString()};delete body.id;await db.doc('events/'+editingId).set(body)}
+    if(editingId){const old=events.find(x=>x.id===editingId)||{};const body={...old,...data,updatedAt:new Date().toISOString()};delete body.id;await db.doc('events/'+editingId).set(body);gAuto({...old,id:editingId},{...body,id:editingId})}
     else{data.createdAt=new Date().toISOString();await db.collection('events').add(data)}
     $('dlg').close();
     learnYomi(fes?data.lineup:[data.artist]);
@@ -1731,7 +1732,8 @@ $('form').addEventListener('submit',async e=>{
 });
 $('delBtn').onclick=async()=>{
   if(!delArmed){delArmed=true;$('delBtn').textContent='本当に削除する';$('delBtn').className='btn danger small';return}
-  try{await db.doc('events/'+editingId).delete();$('dlg').close()}catch(err){formError('削除できませんでした。')}
+  const gone=events.find(x=>x.id===editingId);
+  try{await db.doc('events/'+editingId).delete();$('dlg').close();if(gone)gAuto({...gone},null)}catch(err){formError('削除できませんでした。')}
 };
 
 /* ===== ワンタップで状態を進める ===== */
@@ -1751,9 +1753,11 @@ async function setStatus(id,to){
   const ev=events.find(e=>e.id===id);if(!ev||!db)return;
   const from=ev.status;if(from===to)return;
   try{
+    const o={...ev};
     await db.doc('events/'+id).update({status:to,updatedAt:new Date().toISOString()});
+    gAuto(o,{...o,status:to});
     const hint=to==='当選'&&!ev.payDue?'（支払締切を入れておくと便利です）':'';
-    toast(`${name(ev)}を「${to}」にしました${hint}`,()=>db.doc('events/'+id).update({status:from,updatedAt:new Date().toISOString()}));
+    toast(`${name(ev)}を「${to}」にしました${hint}`,async()=>{const c=events.find(x=>x.id===id);await db.doc('events/'+id).update({status:from,updatedAt:new Date().toISOString()});if(c)gAuto({...c},{...c,status:from})});
   }catch(e){showBanner('状態を保存できませんでした。もう一度お試しください。')}
 }
 document.addEventListener('click',e=>{const b=e.target.closest('[data-set]');if(b){b.disabled=true;setStatus(b.dataset.set,b.dataset.to)}});
@@ -1896,7 +1900,7 @@ async function quickApply(){
     try{
       const now=new Date().toISOString();
       if(p.kind==='new'){await db.collection('events').add({...p.data,createdAt:now});names.push(...(p.data.artist?[p.data.artist]:p.data.lineup))}
-      else{await db.doc('events/'+p.id).update({...p.ch,updatedAt:now});if(p.ch.lineup)names.push(...p.ch.lineup)}
+      else{const o=events.find(x=>x.id===p.id);await db.doc('events/'+p.id).update({...p.ch,updatedAt:now});if(o)gAuto({...o},{...o,...p.ch});if(p.ch.lineup)names.push(...p.ch.lineup)}
       ok++;
     }catch(e){ng++}
   }
@@ -2343,7 +2347,8 @@ $('tripForm').addEventListener('submit',async e=>{
   e.preventDefault();if(!tripId)return;
   const trip={};for(const [k] of TRIP_F)trip[k]=$('t-'+k).value.trim();
   $('tSave').disabled=true;
-  try{await db.doc('events/'+tripId).update({trip,updatedAt:new Date().toISOString()});$('tripDlg').close();toast('遠征メモを保存しました')}
+  const o=events.find(x=>x.id===tripId);
+  try{await db.doc('events/'+tripId).update({trip,updatedAt:new Date().toISOString()});$('tripDlg').close();toast('遠征メモを保存しました');if(o)gAuto({...o},{...o,trip})}
   catch(err){$('tErr').textContent='保存できませんでした。もう一度お試しください。';$('tErr').hidden=false}
   finally{$('tSave').disabled=false}
 });
@@ -2440,7 +2445,9 @@ try{gShow=localStorage.getItem('ltt-gshow')==='1'}catch(e){}
 function gOn(d){return gShow&&mcp?(gEvents[d]||[]):[]}
 function gSentId(ev,key){const v=sentOf(ev)[key];return typeof v==='string'&&/^[A-Za-z0-9_-]{4,200}$/.test(v)?v:''}
 function gOld(ev,it){for(const [k,v] of Object.entries(sentOf(ev)))if(k!==it.key&&k.startsWith(it.k+'_')&&typeof v==='string'&&/^[A-Za-z0-9_-]{4,200}$/.test(v))return [k,v];return null}
+let gErrX=null;
 function gErrMsg(c){
+  if(gErrX){const t=gErrX(c);if(t)return t}
   if(c==='needs_reauth')return 'Googleカレンダーとの接続が切れています。claude.ai の「設定 → コネクタ」で Google Calendar をつなぎ直してください。';
   if(c==='server_not_connected'||c==='server_not_found')return 'Googleカレンダーがつながっていません。claude.ai の「設定 → コネクタ」で Google Calendar を追加してください。';
   if(c==='selection_required')return 'Googleカレンダーのつなぎ先が複数あります。claude.ai の画面で使うほうを選んでください。';
@@ -2514,11 +2521,11 @@ function renderGbar(){
   let msg, btns='';
   if(!gShow&&gState!=='loading'&&!G_DENY.includes(gState)){msg='Googleカレンダーの予定も、このカレンダーに表示できます。';btns='<button type="button" class="btn small" data-gb="load">📅 表示する</button>'}
   else if(gState==='loading'||gState===''){msg='Googleカレンダーを読み込んでいます…'}
-  else if(gState==='ok'){const d=new Date(gStored);msg=`<b class="ok">📅 Googleの予定を表示中</b>（${d.getMonth()+1}/${d.getDate()} ${hm(d)} 時点）`;btns='<button type="button" class="btn ghost small" data-gb="refresh">更新</button><button type="button" class="btn ghost small" data-gb="hide">隠す</button>'}
+  else if(gState==='ok'){const d=new Date(gStored);msg=`<b class="ok">📅 Googleの予定を表示中</b>（${d.getMonth()+1}/${d.getDate()} ${hm(d)} 時点）`;btns='<button type="button" class="btn ghost small" data-gb="refresh">更新</button><button type="button" class="btn ghost small" data-gb="hide">隠す</button>'+(mcp.signOut?'<button type="button" class="btn ghost small" data-gb="out">連携を解除</button>':'')}
   else{msg=esc(gErrMsg(gState))+(G_DENY.includes(gState)?'':'（前に読み込んだ予定はそのまま表示しています）');btns=`<button type="button" class="btn small" data-gb="refresh">もう一度</button>${gShow?'<button type="button" class="btn ghost small" data-gb="hide">隠す</button>':''}`}
   b.innerHTML=`<span>${msg}</span>${btns}`;
 }
-$('gBar').addEventListener('click',e=>{const x=e.target.closest('[data-gb]');if(!x)return;const a=x.dataset.gb;if(a==='hide')gHide();else gLoad(a==='refresh')});
+$('gBar').addEventListener('click',e=>{const x=e.target.closest('[data-gb]');if(!x)return;const a=x.dataset.gb;if(a==='out'){mcp.signOut();gHide();return}if(a==='hide')gHide();else gLoad(a==='refresh')});
 function gReq(g,upd){
   const r={summary:g.title,description:g.details||''};
   if(g.location)r.location=g.location;
@@ -2562,6 +2569,60 @@ async function gSend(rows){
   else gMsg(`${ok?ok+'件を送りました。':''}${unk?`${unk}件は送れたかどうか分かりません。Googleカレンダーを見て、入っていなければもう一度押してください。`:''}${ng||left?gErrMsg(code):''}`,true);
 }
 $('gSendAll').onclick=()=>gSend([...gTodoRows]);
+/* 手帳で編集・状態変更・削除したら、送信済みのGoogleの予定も自動で直す */
+let gAutoQ=Promise.resolve();
+function gKeyDate(key){const m=/^[A-Za-z]+_(\d{4}-\d{2}-\d{2})_/.exec(key);return m?m[1]:''}
+function gSig(g){return JSON.stringify([g.title,g.details||'',g.location||'',g.date,g.time||'',g.endDate||'',g.endTime||'',g.allDayEnd||''])}
+function gPlan(before,after){
+  const ups=[], dels=[], t=todayStr(), sent=sentOf(after||before);
+  const now=after?gcalItems(after):[], prev=new Map(gcalItems(before).map(i=>[i.key,i])), used=new Set();
+  for(const [key,v] of Object.entries(sent)){
+    if(typeof v!=='string'||!/^[A-Za-z0-9_-]{4,200}$/.test(v))continue;
+    const same=now.find(i=>i.key===key);
+    if(same){used.add(key);const p=prev.get(key);if(!p||gSig(p.g)!==gSig(same.g))ups.push({id:v,it:same,from:key});continue}
+    const k=key.split('_')[0], mv=now.find(i=>i.k===k&&!sent[i.key]&&!used.has(i.key));
+    if(mv){used.add(mv.key);ups.push({id:v,it:mv,from:key});continue}
+    const d=gKeyDate(key);if(d&&d>=t)dels.push({key,id:v});
+  }
+  return {ups,dels};
+}
+function gAuto(before,after){
+  if(!mcp||!before||!before.id)return;
+  let p;try{p=gPlan(before,after)}catch(e){return}
+  if(!p.ups.length&&!p.dels.length)return;
+  gAutoQ=gAutoQ.then(()=>gAutoRun(before.id,p.ups,p.dels,!after)).catch(()=>{gBusy=false});
+}
+async function gAutoRun(id,ups,dels,gone){
+  for(let i=0;gBusy&&i<200;i++)await new Promise(r=>setTimeout(r,300));
+  gBusy=true;if($('gcalDlg').open)renderGcal();
+  let ok=0,ng=0,code='';const put={}, drop=[];
+  for(const u of ups){
+    if(G_DENY.includes(code))break;
+    try{await mcp.callTool(GSRV,'update_event',{eventId:u.id,...gReq(u.it.g,true)});put[u.it.key]=u.id;if(u.from!==u.it.key)drop.push(u.from);ok++}
+    catch(e){
+      let c=e&&e.code||'upstream_error';
+      if(c==='tool_error'){/* Googleカレンダー側で消されていた → 作り直す */
+        try{const r=await mcp.callTool(GSRV,'create_event',gReq(u.it.g));put[u.it.key]=gIdOf(r&&r.payload)||true;if(u.from!==u.it.key)drop.push(u.from);ok++;continue}
+        catch(e2){c=e2&&e2.code||'upstream_error'}
+      }
+      code=c;ng++;
+    }
+  }
+  for(const d of dels){
+    if(G_DENY.includes(code))break;
+    try{await mcp.callTool(GSRV,'delete_event',{eventId:d.id,notificationLevel:'NONE'});drop.push(d.key);ok++}
+    catch(e){const c=e&&e.code||'upstream_error';if(c==='tool_error'){drop.push(d.key);continue}code=c;ng++}
+  }
+  if(!gone&&(Object.keys(put).length||drop.length)){
+    const ev=events.find(x=>x.id===id);
+    if(ev){const g={...sentOf(ev)};for(const k of drop)delete g[k];Object.assign(g,put);ev.gcal=g;try{await db.doc('events/'+id).update({gcal:g})}catch(x){}}
+  }
+  gBusy=false;
+  if($('gcalDlg').open)renderGcal();
+  if(state==='ready'){renderTodo();renderList();renderHero()}
+  if(ng)showBanner('Googleカレンダーに反映できなかった予定があります（📅 の画面で確認できます）。'+gErrMsg(code));
+  else if(ok&&!undoFn)toast(gone?`Googleカレンダーからも消しました（${ok}件）`:`Googleカレンダーにも反映しました（${ok}件）`);
+}
 async function gDelete(id,key){
   const ev=events.find(x=>x.id===id), gid=ev&&gSentId(ev,key);if(!ev||!gid||!mcp||gBusy)return;
   gBusy=true;gMsg('');renderGcal();
@@ -3159,6 +3220,89 @@ async function saveRecapImg(y,btn){
 }
 
 
+
+/* ===== GitHub版：Googleカレンダー直接連携（Googleでログイン → Calendar API） =====
+   使うには Google Cloud で「OAuth クライアント ID（ウェブアプリケーション）」を作り、
+   「承認済みの JavaScript 生成元」にこのページのURL（例 https://ユーザー名.github.io）を登録して、
+   下の GOOGLE_CLIENT_ID に貼ってください。空のままなら、従来どおり「追加」リンクで登録する方式になります。 */
+const GOOGLE_CLIENT_ID='';
+function gDirect(cid){
+  const SCOPE='https://www.googleapis.com/auth/calendar.events', API='https://www.googleapis.com/calendar/v3/calendars/primary/events', TK='ltt-gtok';
+  const tz=(()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'Asia/Tokyo'}catch(e){return 'Asia/Tokyo'}})();
+  const fail=c=>Object.assign(new Error(c),{code:c});
+  let tok=null, gisP=null, cache={};
+  try{const t=JSON.parse(sessionStorage.getItem(TK)||'null');if(t&&t.v&&t.exp>Date.now()+60000)tok=t}catch(e){}
+  function loadGis(){
+    if(window.google&&google.accounts&&google.accounts.oauth2)return Promise.resolve();
+    return gisP=gisP||new Promise((ok,ng)=>{const s=document.createElement('script');s.src='https://accounts.google.com/gsi/client';s.async=true;s.onload=()=>ok();s.onerror=()=>{gisP=null;ng(fail('server_unavailable'))};document.head.appendChild(s)});
+  }
+  function forget(){tok=null;cache={};try{sessionStorage.removeItem(TK)}catch(e){}}
+  async function token(){
+    if(tok&&tok.exp>Date.now()+60000)return tok.v;
+    /* ログイン画面はボタンを押したときだけ出す（勝手にポップアップを出さない） */
+    if(navigator.userActivation&&!navigator.userActivation.isActive)throw fail('needs_reauth');
+    await loadGis();
+    return new Promise((ok,ng)=>{
+      google.accounts.oauth2.initTokenClient({client_id:cid,scope:SCOPE,
+        callback:r=>{if(r&&r.access_token&&google.accounts.oauth2.hasGrantedAllScopes(r,SCOPE)){tok={v:r.access_token,exp:Date.now()+(+r.expires_in||3600)*1000};try{sessionStorage.setItem(TK,JSON.stringify(tok))}catch(e){}ok(tok.v)}else ng(fail('consent_required'))},
+        error_callback:()=>ng(fail('consent_required'))}).requestAccessToken();
+    });
+  }
+  async function api(method,path,q,body){
+    const t=await token();let r;
+    try{r=await fetch(API+path+(q?'?'+new URLSearchParams(q):''),{method,headers:body?{Authorization:'Bearer '+t,'Content-Type':'application/json'}:{Authorization:'Bearer '+t},body:body?JSON.stringify(body):undefined})}
+    catch(e){throw fail('upstream_error')}
+    if(r.status===401){forget();throw fail('needs_reauth')}
+    if(r.status===404||r.status===410)throw fail('tool_error');
+    if(r.status===429||r.status>=500)throw fail('server_unavailable');
+    if(r.status===403){let why='';try{why=JSON.stringify(await r.json())}catch(e){}throw fail(/rateLimit|RateLimit/.test(why)?'server_unavailable':'consent_required')}
+    if(!r.ok)throw fail('tool_error');
+    return r.status===204?null:r.json().catch(()=>null);
+  }
+  function body(a,upd){
+    const b={};
+    for(const k of ['summary','description','location'])if(typeof a[k]==='string')b[k]=a[k];
+    if(a.allDay)b.start={date:a.startTime.slice(0,10)},b.end={date:a.endTime.slice(0,10)};
+    else b.start={dateTime:a.startTime,timeZone:tz},b.end={dateTime:a.endTime,timeZone:tz};
+    if(upd){if(a.allDay)b.start.dateTime=b.end.dateTime=null;else b.start.date=b.end.date=null}
+    return b;
+  }
+  async function callTool(srv,name,a,opt){
+    a=a||{};
+    if(name==='list_events'){
+      const key=a.startTime+'|'+a.endTime, c=cache[key], st=opt&&opt.cache&&opt.cache.staleTime||0;
+      if(c&&!(opt&&opt.cache&&opt.cache.refresh)&&Date.now()-c.cache.storedAt<st)return c;
+      const j=await api('GET','',{timeMin:new Date(a.startTime).toISOString(),timeMax:new Date(a.endTime).toISOString(),singleEvents:'true',orderBy:'startTime',maxResults:String(a.pageSize||250)});
+      return cache[key]={payload:{events:j&&Array.isArray(j.items)?j.items:[]},cache:{storedAt:Date.now()}};
+    }
+    cache={};
+    if(name==='create_event')return {payload:await api('POST','',{sendUpdates:'none'},body(a))};
+    if(name==='update_event')return {payload:await api('PATCH','/'+encodeURIComponent(a.eventId),{sendUpdates:'none'},body(a,true))};
+    if(name==='delete_event'){await api('DELETE','/'+encodeURIComponent(a.eventId),{sendUpdates:'none'});return {payload:null}}
+    throw fail('tool_error');
+  }
+  function watchTool(srv,name,a,cb,opt){
+    let stop=false,timer=null;
+    const run=async()=>{
+      try{const r=await callTool(srv,name,a,opt);if(!stop)cb({type:'data',result:r})}
+      catch(e){if(!stop)cb({type:'error',error:{code:e&&e.code||'upstream_error'}})}
+      if(!stop)timer=setTimeout(run,opt&&opt.refetchInterval||600000);
+    };
+    run();
+    return ()=>{stop=true;clearTimeout(timer)};
+  }
+  function signOut(){const v=tok&&tok.v;forget();try{if(v&&window.google&&google.accounts&&google.accounts.oauth2)google.accounts.oauth2.revoke(v,()=>{})}catch(e){}}
+  loadGis().catch(()=>{});
+  return {callTool,watchTool,signOut};
+}
+if(GOOGLE_CLIENT_ID){
+  mcp=gDirect(GOOGLE_CLIENT_ID);
+  gErrX=c=>c==='needs_reauth'?'Googleへのログインが切れています。「もう一度」を押してGoogleにログインしてください。'
+    :c==='consent_required'?'Googleカレンダーの利用が許可されませんでした。もう一度押して、Googleの画面で「許可」を選んでください。'
+    :c==='server_not_connected'||c==='server_not_found'||c==='selection_required'||['not_granted','capability_disabled','capability_removed','approval_required','not_in_manifest','blocked_by_policy'].includes(c)?'Googleカレンダーにつながりませんでした。もう一度お試しください。':'';
+  renderGbar();
+  if(gShow){gState='loading';renderGbar();gWatch()}
+}
 
 /* ===== GitHub版：ブラウザ内保存（claude.ai のデータベースの代わり） ===== */
 document.body.classList.add('standalone');
